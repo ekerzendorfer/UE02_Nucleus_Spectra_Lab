@@ -1,0 +1,6 @@
+{
+  "name": "PCII_Nucleus_Spectra_Lab",
+  "description": "Interactive mobile-first companion lab for Physical Chemistry II (UE 02 – The Nucleus and Atomic Spectra, FH IMC Krems).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
