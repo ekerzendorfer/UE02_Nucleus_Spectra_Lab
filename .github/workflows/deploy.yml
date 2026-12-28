@@ -1,4 +1,4 @@
-name: Deploy App to GitHub Pages
+name: Deploy App to GitHub Pages (with PWA support)
 
 on:
   push:
@@ -32,6 +32,93 @@ jobs:
       - name: Build for GitHub Pages
         run: npx vite build --base=./
 
+      - name: Generate PWA Manifest, Icons and Service Worker
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          python3 - <<'PY'
+          import os, json, zlib, struct, re
+
+          dist = "dist"
+          index_path = os.path.join(dist, "index.html")
+          repo = os.environ.get("REPO_NAME") or os.environ.get("GITHUB_REPOSITORY", "PCII-Lab").split("/")[-1]
+          html = open(index_path, encoding="utf-8").read()
+
+          m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+          app_name = re.sub(r"\s+", " ", m.group(1)).strip() if m else repo
+          short_name = repo.replace("_", " ")[:12].strip() or "PCII Lab"
+
+          def make_png(size):
+              rows = bytearray()
+              cx = cy = size / 2.0
+              r_out, r_in, r_dot = size * 0.34, size * 0.27, size * 0.09
+              pad, border = int(size * 0.08), int(size * 0.115)
+              for y in range(size):
+                  rows.append(0)
+                  for x in range(size):
+                      d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+                      if d <= r_dot:
+                          c = (245, 158, 11, 255)   # Amber-500 Kern
+                      elif r_in <= d <= r_out:
+                          c = (56, 189, 248, 255)   # Sky-400 Ring
+                      elif (pad <= x < size - pad and pad <= y < size - pad) and not (border <= x < size - border and border <= y < size - border):
+                          c = (51, 65, 85, 255)     # Slate-700 Rahmen
+                      else:
+                          c = (15, 23, 42, 255)     # Slate-900 Hintergrund
+                      rows.extend(c)
+              def chunk(t, b):
+                  return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+
+          for sz in (192, 512):
+              icon_file = os.path.join(dist, f"icon-{sz}.png")
+              if not os.path.exists(icon_file):
+                  open(icon_file, "wb").write(make_png(sz))
+
+          manifest_path = os.path.join(dist, "manifest.webmanifest")
+          if not os.path.exists(manifest_path):
+              manifest = {
+                  "id": "./",
+                  "name": app_name,
+                  "short_name": short_name,
+                  "start_url": "./",
+                  "scope": "./",
+                  "display": "standalone",
+                  "background_color": "#f8fafc",
+                  "theme_color": "#0f172a",
+                  "icons": [
+                      {"src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                      {"src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+                  ]
+              }
+              open(manifest_path, "w", encoding="utf-8").write(json.dumps(manifest, indent=2, ensure_ascii=False))
+
+          sw_path = os.path.join(dist, "sw.js")
+          if not os.path.exists(sw_path):
+              open(sw_path, "w", encoding="utf-8").write(
+                  "self.addEventListener('install', () => self.skipWaiting());\n"
+                  "self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));\n"
+                  "self.addEventListener('fetch', e => {\n"
+                  "  if (e.request.method === 'GET' && e.request.url.startsWith(self.location.origin)) {\n"
+                  "    e.respondWith(fetch(e.request));\n"
+                  "  }\n"
+                  "});\n"
+              )
+
+          inject = ""
+          if 'rel="manifest"' not in html and "rel='manifest'" not in html:
+              inject += '  <link rel="manifest" href="./manifest.webmanifest" />\n'
+              inject += '  <meta name="theme-color" content="#0f172a" />\n'
+              inject += '  <link rel="apple-touch-icon" href="./icon-192.png" />\n'
+          if "serviceWorker.register" not in html:
+              inject += "  <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js'));}</script>\n"
+
+          if inject:
+              html = re.sub(r"</head>", lambda _: inject + "</head>", html, count=1, flags=re.I)
+              open(index_path, "w", encoding="utf-8").write(html)
+          PY
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
@@ -50,3 +137,4 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
